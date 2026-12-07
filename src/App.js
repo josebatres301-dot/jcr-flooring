@@ -6,6 +6,7 @@ import {
   onSnapshot, writeBatch,
 } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
+import { resolveItem as resolveLineItem, resolveAll, invoiceTotal, itemScope, deriveSideLabels } from "./invoiceMath";
 
 function useWindowWidth() {
   const [w, setW] = useState(typeof window !== "undefined" ? window.innerWidth : 430);
@@ -144,14 +145,18 @@ const fmt       = n => "$" + Number(n).toLocaleString("en-US",{minimumFractionDi
 const todayStr  = () => { const d=new Date(); return `${d.getMonth()+1}/${d.getDate()}/${String(d.getFullYear()).slice(2)}`; };
 const nextNum   = (b,nums) => `${b.prefix}${String(nums[b.id]+1).padStart(3,"0")}`;
 const ageDays   = dateStr => { const [m,d,y]=dateStr.split("/"); const then=new Date(`20${y}`,m-1,d); return Math.floor((Date.now()-then)/(86400000)); };
-const blankItem = (pm={}) => { const p=LINE_ITEM_PRESETS[0]; return { id:Date.now()+Math.random(), desc:p.desc, item:p.item, unit:p.unit, qty:"", price:pm[p.desc]??p.price, inputType:p.inputType, descTemplate:p.descTemplate, multiplyByUnits:p.multiplyByUnits, priceOverridden:false, forceQty1:false }; };
+const itemFromPreset = (p,pm={}) => ({ id:Date.now()+Math.random(), desc:p.desc, item:p.item, unit:p.unit, qty:"", price:pm[p.desc]??p.price, inputType:p.inputType||"quantity", descTemplate:p.descTemplate||"", multiplyByUnits:p.multiplyByUnits??true, priceOverridden:false, forceQty1:false });
+// Starter line: first item from the live list in Settings (falls back to the built-in list while it loads).
+const blankItem = (pm={},presets=LINE_ITEM_PRESETS) => itemFromPreset(presets[0]||LINE_ITEM_PRESETS[0],pm);
 const blankCustomItem = () => ({ id:Date.now()+Math.random(), isCustom:true, desc:"", item:"Other", unit:"job", qty:"1", price:"0", inputType:"quantity", multiplyByUnits:false, priceOverridden:false, categoryId:"cat_other" });
 
 // Strip functions and File objects before writing to Firestore
 const serializeInvoice = inv => {
   const { receipts, ...rest } = inv;
   const receiptUrls = (receipts||[]).filter(r=>!r.uploading&&!r.error).map(r=>r.url);
-  return { ...rest, receiptUrls, lineItems:(inv.lineItems||[]).map(({ autoDetail, ...item }) => item) };
+  // Firestore rejects `undefined` values, so drop any that rode along on a line item.
+  const noUndef = o => Object.fromEntries(Object.entries(o).filter(([,v]) => v !== undefined));
+  return { ...noUndef(rest), receiptUrls, lineItems:(inv.lineItems||[]).map(({ autoDetail, rows, ...item }) => noUndef(item)) };
 };
 
 // ─── STYLES ──────────────────────────────────────────────────────────────────
@@ -512,13 +517,14 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
   const [mode,setMode]=useState("lines");
   const [selPlan,setSelPlan]=useState(null);
   const [excludedPlanItems,setExcludedPlanItems]=useState(new Set());
+  const [sideLabelOverride,setSideLabelOverride]=useState(duplicateFrom?.sideLabels||null); // null = name the sides from the address
   const [unitNum,setUnitNum]=useState(_initAddr.unit);
   const [streetName,setStreetName]=useState(_initAddr.street);
   const [streetOpen,setStreetOpen]=useState(false);
   const [city,setCity]=useState(duplicateFrom?.city||"");
   const [jobType,setJobType]=useState(duplicateFrom?.jobType||"duplex");
   const [invDate,setInvDate]=useState(todayStr());
-  const [items,setItems]=useState(duplicateFrom?.lineItems?.length>0?duplicateFrom.lineItems.map(i=>({...i,id:Date.now()+Math.random()})):[blankItem(prices)]);
+  const [items,setItems]=useState(duplicateFrom?.lineItems?.length>0?duplicateFrom.lineItems.map(i=>({...i,id:Date.now()+Math.random()})):[blankItem(prices,presets)]);
   const [notes,setNotes]=useState(duplicateFrom?.notes||"");
   const [emailMessage,setEmailMessage]=useState("");
   const [receipts,setReceipts]=useState([]);
@@ -533,55 +539,53 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
   const plans=(bId&&floorPlans[bId])||[];
   const mult=jobType==="duplex"?2:1;
 
-  const resolveItem=i=>{
-    const preset=presets.find(p=>p.desc===i.desc)||{};
-    const inputType=i.inputType||(i.flat!=null?(i.flat?"fixed":"quantity"):(preset.inputType||"quantity"));
-    const multiplyByUnits=i.forceQty1?false:(i.multiplyByUnits??preset.multiplyByUnits??true);
-    const effectivePrice=parseFloat(i.price??preset.price??0);
-    const baseQty=parseFloat(i.qty||0);
-    const effectiveMult=multiplyByUnits?mult:1;
-    let displayQty,unitPrice,amount,detail;
-    if(inputType==="quantity"){
-      displayQty=effectiveMult;
-      unitPrice=baseQty*effectivePrice;
-      amount=Math.round(baseQty*effectivePrice*effectiveMult);
-      const tmpl=i.descTemplate||preset.descTemplate||"";
-      detail=tmpl.replace("{qty}",baseQty).replace("{price}","$"+effectivePrice);
-    } else if(inputType==="fixed"){
-      displayQty=effectiveMult;
-      unitPrice=effectivePrice;
-      amount=Math.round(effectivePrice*effectiveMult);
-      detail=i.descTemplate||preset.descTemplate||i.desc||"";
-    } else if(inputType==="manual_price"){
-      displayQty=1;
-      unitPrice=effectivePrice;
-      amount=Math.round(effectivePrice);
-      detail=i.descTemplate||preset.descTemplate||i.desc||"";
-    } else {
-      displayQty=1;unitPrice=0;amount=0;detail=i.desc||"";
-    }
-    if(i.isCustom)detail=i.desc||"";
-    const itemLabel=i.isCustom?"Other":(preset.item||i.item||i.desc);
-    return {...i,displayQty,unitPrice,amount,detail,itemLabel,inputType};
-  };
+  // Names for the two sides of a duplex ("Unit 100" / "Unit 200"), used when a line differs per side.
+  const sideLabels=sideLabelOverride||deriveSideLabels(unitNum,streetName);
+  const mathCtx={presets,mult,sideLabels,categories};
+  const resolveItem=i=>resolveLineItem(i,mathCtx);
+
+  // Floor plan rows the user pulled out to customize live in `items` (tagged fromPlanIdx),
+  // so the original plan row steps aside for them.
+  const customizedPlanIdx=new Set(items.filter(i=>i.fromPlanIdx!=null).map(i=>i.fromPlanIdx));
 
   const resolvedItems=()=>{
     if(mode==="plan"&&selPlan){
-      const base=selPlan.items.filter((i,idx)=>i.desc&&!excludedPlanItems.has(idx)).map(resolveItem);
-      const extras=items.filter(i=>i.desc).map(resolveItem).filter(r=>r.inputType!=="quantity"||parseFloat(r.qty||0)>0||r.isCustom);
-      return [...base,...extras];
+      const base=resolveAll(selPlan.items.filter((i,idx)=>!excludedPlanItems.has(idx)&&!customizedPlanIdx.has(idx)),mathCtx);
+      return [...base,...resolveAll(items,mathCtx)];
     }
-    return items.filter(i=>i.desc).map(resolveItem).filter(r=>r.inputType!=="quantity"||parseFloat(r.qty||0)>0||r.isCustom);
+    return resolveAll(items,mathCtx);
   };
 
-  const total=Math.round(resolvedItems().reduce((s,i)=>s+i.amount,0));
-  const addItem=()=>setItems([...items,blankItem(prices)]);
+  const total=invoiceTotal(resolvedItems());
+  // An untouched starter line (nothing typed yet) gets replaced instead of left behind empty.
+  const isUntouched=i=>!i.isCustom&&i.fromPlanIdx==null&&!i.scope&&!i.priceOverridden&&(i.inputType||"quantity")==="quantity"&&!i.qty;
+  const addPreset=p=>setItems(prev=>[...prev.filter(i=>!isUntouched(i)),itemFromPreset(p,prices)]);
+  // Pull one floor plan row out so it can be edited for this invoice only.
+  const customizePlanItem=idx=>{
+    const it=selPlan?.items[idx];
+    if(!it||customizedPlanIdx.has(idx))return;
+    const p=presets.find(p=>p.desc===it.desc)||{};
+    setItems(prev=>[...prev.filter(i=>!isUntouched(i)),{...it,id:Date.now()+Math.random(),qty:String(it.qty??""),item:it.item||p.item,descTemplate:it.descTemplate||p.descTemplate||"",multiplyByUnits:it.multiplyByUnits??p.multiplyByUnits??true,priceOverridden:false,forceQty1:false,fromPlanIdx:idx}]);
+    setExcludedPlanItems(prev=>{const next=new Set(prev);next.delete(idx);return next;});
+  };
+  const dropPlanCustomizations=()=>setItems(prev=>prev.filter(i=>i.fromPlanIdx==null));
+  // How a line applies to the job: "each" side, once for the "job", or "split" (different per side).
+  const setScope=(id,scope)=>setItems(prev=>prev.map(it=>{
+    if(it.id!==id)return it;
+    const next={...it,scope,forceQty1:false,sideLabel:undefined};
+    if(scope==="split"){
+      const seed=(it.inputType||"quantity")==="fixed"?(it.count??"1"):(it.qty??"");
+      next.sideQty=it.sideQty||{a:String(seed),b:String(seed)};
+    }
+    return next;
+  }));
+  const setSideQty=(id,side,v)=>setItems(prev=>prev.map(it=>it.id===id?{...it,sideQty:{...(it.sideQty||{}),[side]:v}}:it));
   const delItem=id=>setItems(items.filter(i=>i.id!==id));
   const updItem=(id,f,v)=>setItems(items.map(it=>{
     if(it.id!==id)return it;
-    if(f==="desc"&&!it.isCustom){const p=presets.find(p=>p.desc===v);return p?{...it,desc:v,item:p.item,unit:p.unit,price:prices[p.desc]??p.price,inputType:p.inputType||"quantity",descTemplate:p.descTemplate||"",multiplyByUnits:p.multiplyByUnits??true,qty:"",priceOverridden:false,forceQty1:false}:it;}
+    if(f==="desc"&&!it.isCustom){const p=presets.find(p=>p.desc===v);return p?{...it,desc:v,item:p.item,unit:p.unit,price:prices[p.desc]??p.price,inputType:p.inputType||"quantity",descTemplate:p.descTemplate||"",multiplyByUnits:p.multiplyByUnits??true,qty:"",priceOverridden:false,forceQty1:false,scope:undefined,sideQty:undefined,sideLabel:undefined,count:undefined}:it;}
     if(f==="price")return{...it,price:v,priceOverridden:true};
-    if(f==="categoryId"&&it.isCustom){const cat=categories.find(c=>c.id===v);return {...it,categoryId:v,inputType:cat?.defaults?.inputType||"quantity",unit:cat?.defaults?.unit||"job",multiplyByUnits:cat?.defaults?.multiplyByUnits??false};}
+    if(f==="categoryId"&&it.isCustom){const cat=categories.find(c=>c.id===v);return {...it,categoryId:v,inputType:cat?.defaults?.inputType||"quantity",unit:cat?.defaults?.unit||"job",multiplyByUnits:cat?.defaults?.multiplyByUnits??false,scope:undefined,sideQty:undefined,sideLabel:undefined};}
     return{...it,[f]:v};
   }));
 
@@ -593,19 +597,20 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
     const ri=resolvedItems();
     const fullAddr=[unitNum.trim(),streetName.trim()].filter(Boolean).join(" ");
     const inv={id:Date.now()+Math.random(),builder:b.id,invoiceNum:invNum,address:fullAddr+(city?" · "+city:""),streetName:streetName.trim(),city,jobType,amount:total,date:invDate,lineItems:ri,notes,receipts,floorPlan:selPlan?.name||null};
-    setBundle(prev=>[...prev,{invoice:inv,builder:b,builderId:b.id,num:newN,formState:{unitNum,streetName,city,jobType,invDate,items,notes,selPlan,mode,excludedPlanItems}}]);
+    if(ri.some(r=>r.sideLabel))inv.sideLabels=sideLabels;
+    setBundle(prev=>[...prev,{invoice:inv,builder:b,builderId:b.id,num:newN,formState:{unitNum,streetName,city,jobType,invDate,items,notes,selPlan,mode,excludedPlanItems,sideLabelOverride}}]);
     setStep(4);
   };
 
-  const reset=()=>{setStep(1);setBId(null);setMode("lines");setSelPlan(null);setExcludedPlanItems(new Set());setUnitNum("");setStreetName("");setCity("");setJobType("duplex");setInvDate(todayStr());setItems([blankItem(prices)]);setNotes("");setEmailMessage("");setReceipts([]);setBundle([]);setConfirm(false);};
+  const reset=()=>{setStep(1);setBId(null);setMode("lines");setSelPlan(null);setExcludedPlanItems(new Set());setSideLabelOverride(null);setUnitNum("");setStreetName("");setCity("");setJobType("duplex");setInvDate(todayStr());setItems([blankItem(prices,presets)]);setNotes("");setEmailMessage("");setReceipts([]);setBundle([]);setConfirm(false);};
 
   const addAnother=()=>{
     const lastBId=bundle[bundle.length-1]?.builderId||null;
     setBId(lastBId);
-    setMode("lines");setSelPlan(null);
+    setMode("lines");setSelPlan(null);setExcludedPlanItems(new Set());setSideLabelOverride(null);
     setUnitNum("");setStreetName("");setCity("");
     setJobType("duplex");setInvDate(todayStr());
-    setItems([blankItem(prices)]);setNotes("");setReceipts([]);
+    setItems([blankItem(prices,presets)]);setNotes("");setReceipts([]);
     setStep(1);
   };
 
@@ -667,7 +672,7 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
         const fs=last.formState;
         setUnitNum(fs.unitNum);setStreetName(fs.streetName);setCity(fs.city);
         setJobType(fs.jobType);setInvDate(fs.invDate);setItems(fs.items);
-        setNotes(fs.notes);setSelPlan(fs.selPlan);setMode(fs.mode);setExcludedPlanItems(fs.excludedPlanItems||new Set());
+        setNotes(fs.notes);setSelPlan(fs.selPlan);setMode(fs.mode);setExcludedPlanItems(fs.excludedPlanItems||new Set());setSideLabelOverride(fs.sideLabelOverride||null);
       }
       setBundle(prev=>prev.slice(0,-1));
       setStep(3);
@@ -831,7 +836,7 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
               <div style={S.lbl}>INVOICE MODE</div>
               <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
                 {[["lines","Line Items Only"],["plan","Use Floor Plan"]].map(([m,label])=>(
-                  <div key={m} onClick={()=>{setMode(m);if(m==="lines")setSelPlan(null);}} style={{padding:"10px 12px",borderRadius:10,border:`1px solid ${mode===m?"#f0b429":"#1c2035"}`,background:mode===m?"#f0b42912":"#0a0c12",cursor:"pointer",textAlign:"center"}}>
+                  <div key={m} onClick={()=>{if(m===mode)return;setMode(m);if(m==="lines"){setSelPlan(null);setExcludedPlanItems(new Set());setItems(prev=>{const keep=prev.filter(i=>i.fromPlanIdx==null);return keep.length?keep:[blankItem(prices,presets)];});}else{setItems(prev=>prev.filter(i=>!isUntouched(i)));}}} style={{padding:"10px 12px",borderRadius:10,border:`1px solid ${mode===m?"#f0b429":"#1c2035"}`,background:mode===m?"#f0b42912":"#0a0c12",cursor:"pointer",textAlign:"center"}}>
                     <div style={{fontSize:12,fontWeight:600,color:mode===m?"#f0b429":"#9ca3bc"}}>{label}</div>
                   </div>
                 ))}
@@ -844,7 +849,7 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
                 {plans.length===0?(
                   <div style={{fontSize:13,color:"#4a5170",textAlign:"center",padding:"12px 0"}}>No floor plans for {builder.name} yet. Add them in Settings.</div>
                 ):plans.map(p=>(
-                  <div key={p.id} onClick={()=>{setSelPlan(p);setExcludedPlanItems(new Set());}} style={{borderRadius:10,border:`1px solid ${selPlan?.id===p.id?"#f0b429":"#1c2035"}`,background:selPlan?.id===p.id?"#f0b42912":"#0a0c12",padding:"10px 14px",marginBottom:8,cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <div key={p.id} onClick={()=>{if(selPlan?.id===p.id)return;setSelPlan(p);setExcludedPlanItems(new Set());dropPlanCustomizations();}} style={{borderRadius:10,border:`1px solid ${selPlan?.id===p.id?"#f0b429":"#1c2035"}`,background:selPlan?.id===p.id?"#f0b42912":"#0a0c12",padding:"10px 14px",marginBottom:8,cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                     <div>
                       <div style={{fontSize:13,fontWeight:600,color:"#e8eaf0"}}>{p.name}</div>
                       <div style={{fontSize:11,color:"#4a5170",marginTop:2}}>{p.items.length} items · {p.type}</div>
@@ -895,11 +900,14 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
                   <div style={S.lbl}>FROM FLOOR PLAN: {selPlan.name.toUpperCase()}</div>
                   <span style={S.tag(mult===2?"#3b82f6":"#10b981",mult===2?"#3b82f615":"#10b98115")}>{mult===2?"DUPLEX ×2":"HOUSE ×1"}</span>
                 </div>
-                <div style={{fontSize:10,color:"#4a5170",marginBottom:10}}>Tap items to exclude from this invoice</div>
+                <div style={{fontSize:10,color:"#4a5170",marginBottom:10}}>Tap a row to leave it off · tap Change to adjust it for this job only</div>
                 {selPlan.items.map((it,i)=>{
                   const r=resolveItem(it);
                   const excluded=excludedPlanItems.has(i);
+                  const customized=customizedPlanIdx.has(i);
+                  const off=excluded||customized;
                   const toggle=()=>{
+                    if(customized)return;
                     setExcludedPlanItems(prev=>{
                       const next=new Set(prev);
                       if(next.has(i))next.delete(i);else next.add(i);
@@ -907,17 +915,23 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
                     });
                   };
                   return (
-                    <div key={i} onClick={toggle} style={{padding:"7px 0",borderBottom:i<selPlan.items.length-1?"1px solid #1c2035":"none",cursor:"pointer",opacity:excluded?0.35:1,display:"flex",alignItems:"center",gap:10}}>
-                      <div style={{width:18,height:18,borderRadius:4,border:`1.5px solid ${excluded?"#ef4444":"#f0b429"}`,background:excluded?"transparent":"#f0b42918",flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center"}}>
-                        {!excluded&&<span style={{fontSize:11,color:"#f0b429",lineHeight:1}}>✓</span>}
-                      </div>
-                      <div style={{flex:1,minWidth:0}}>
-                        <div style={{display:"flex",justifyContent:"space-between"}}>
-                          <div style={{fontSize:12,fontWeight:600,color:"#c8cce0",textDecoration:excluded?"line-through":"none"}}>{r.itemLabel}</div>
-                          <div style={{fontSize:12,fontWeight:700,color:excluded?"#4a5170":"#e8eaf0"}}>{fmt(r.amount)}</div>
+                    <div key={i} style={{padding:"7px 0",borderBottom:i<selPlan.items.length-1?"1px solid #1c2035":"none",display:"flex",alignItems:"center",gap:10}}>
+                      <div onClick={toggle} style={{flex:1,minWidth:0,display:"flex",alignItems:"center",gap:10,cursor:customized?"default":"pointer",opacity:off?0.35:1}}>
+                        <div style={{width:18,height:18,borderRadius:4,border:`1.5px solid ${excluded?"#ef4444":customized?"#8b5cf6":"#f0b429"}`,background:off?"transparent":"#f0b42918",flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center"}}>
+                          {!off&&<span style={{fontSize:11,color:"#f0b429",lineHeight:1}}>✓</span>}
+                          {customized&&<span style={{fontSize:10,color:"#8b5cf6",lineHeight:1}}>✎</span>}
                         </div>
-                        <div style={{fontSize:10,color:"#4a5170",marginTop:2}}>{r.detail} · qty {r.displayQty} · {fmt(r.unitPrice)}/unit</div>
+                        <div style={{flex:1,minWidth:0}}>
+                          <div style={{display:"flex",justifyContent:"space-between"}}>
+                            <div style={{fontSize:12,fontWeight:600,color:"#c8cce0",textDecoration:off?"line-through":"none"}}>{r.itemLabel}</div>
+                            <div style={{fontSize:12,fontWeight:700,color:off?"#4a5170":"#e8eaf0"}}>{fmt(r.amount)}</div>
+                          </div>
+                          <div style={{fontSize:10,color:"#4a5170",marginTop:2}}>{r.detail} · qty {r.displayQty} · {fmt(r.unitPrice)}/unit</div>
+                        </div>
                       </div>
+                      {customized
+                        ? <span style={{flexShrink:0,fontSize:10,fontWeight:700,color:"#8b5cf6",whiteSpace:"nowrap"}}>changed ↓</span>
+                        : <button onClick={()=>customizePlanItem(i)} style={{flexShrink:0,background:"none",border:"1px solid #1c2035",borderRadius:8,color:"#9ca3bc",fontSize:11,padding:"4px 9px",cursor:"pointer",whiteSpace:"nowrap"}}>✎ Change</button>}
                     </div>
                   );
                 })}
@@ -930,16 +944,79 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
               </div></div>
             )}
 
+            {mult===2&&items.some(i=>i.scope==="split")&&(
+              <div style={{...S.card,border:"1px solid #8b5cf633"}}><div style={S.cp}>
+                <div style={S.lbl}>SIDE NAMES (shown on the invoice)</div>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                  {[0,1].map(n=>(
+                    <input key={n} value={sideLabels[n]} placeholder={n===0?"Side A":"Side B"}
+                      onChange={e=>{const next=[...sideLabels];next[n]=e.target.value;setSideLabelOverride(next);}} style={S.inp}/>
+                  ))}
+                </div>
+                {sideLabelOverride&&<button onClick={()=>setSideLabelOverride(null)} style={{background:"none",border:"none",color:"#4a5170",fontSize:11,cursor:"pointer",padding:"6px 0 0"}}>Reset to names from the address</button>}
+              </div></div>
+            )}
+
             {items.map(item=>{
               const r=resolveItem(item);
               const {inputType,amount}=r;
-              const fq1=item.forceQty1??false;
+              const preset=presets.find(p=>p.desc===item.desc)||{};
+              const scope=itemScope(item,preset,mult);
+              const canScope=mult===2&&inputType!=="manual_price";
+              const isSplit=canScope&&scope==="split";
+              const perSide=mult===2&&scope==="each";
+              const unitLbl=item.unit&&item.unit!=="job"?item.unit:"QTY";
               const resetPrice=()=>{const p=presets.find(p=>p.desc===item.desc);setItems(prev=>prev.map(it=>it.id===item.id?{...it,price:prices[item.desc]??p?.price??0,priceOverridden:false}:it));};
+              const scopeBar=canScope&&(
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:6,marginBottom:8}}>
+                  {[["each","Both sides","same ×2"],["split","Sides differ","enter each"],["job","One time","×1"]].map(([sc,label,sub])=>(
+                    <button key={sc} onClick={()=>setScope(item.id,sc)} style={{padding:"7px 4px",borderRadius:8,border:`1px solid ${scope===sc?"#f0b429":"#1c2035"}`,background:scope===sc?"#f0b42914":"#0a0c12",cursor:"pointer",textAlign:"center"}}>
+                      <div style={{fontSize:11,fontWeight:700,color:scope===sc?"#f0b429":"#9ca3bc"}}>{label}</div>
+                      <div style={{fontSize:9,color:scope===sc?"#f0b42999":"#4a5170",marginTop:1}}>{sub}</div>
+                    </button>
+                  ))}
+                </div>
+              );
+              const amountBox=(
+                <div>
+                  <div style={{...S.lbl,fontSize:9}}>AMOUNT</div>
+                  <div style={{...S.inp,color:"#f0b429",fontWeight:700,display:"flex",alignItems:"center"}}>{fmt(amount)}</div>
+                </div>
+              );
+              const splitInputs=(
+                <div style={{marginBottom:8}}>
+                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
+                    {["a","b"].map((side,n)=>(
+                      <div key={side}>
+                        <div style={{...S.lbl,fontSize:9,color:"#8b5cf6"}}>{(sideLabels[n]||(n===0?"Side A":"Side B")).toUpperCase()} · {unitLbl}</div>
+                        <input type="number" inputMode="decimal" value={item.sideQty?.[side]??""} onChange={e=>setSideQty(item.id,side,e.target.value)} placeholder="0" style={S.inp}/>
+                      </div>
+                    ))}
+                  </div>
+                  {(r.rows||[r]).filter(x=>x.amount>0).map((x,n)=>(
+                    <div key={n} style={{display:"flex",justifyContent:"space-between",fontSize:11,color:"#9ca3bc",padding:"2px 0"}}>
+                      <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",marginRight:8}}>{x.detail} × {x.displayQty}</span>
+                      <span style={{fontWeight:700,color:"#e8eaf0",flexShrink:0}}>{fmt(x.amount)}</span>
+                    </div>
+                  ))}
+                  <div style={{display:"flex",justifyContent:"space-between",fontSize:12,fontWeight:700,color:"#f0b429",paddingTop:4}}>
+                    <span>Line total</span><span>{fmt(amount)}</span>
+                  </div>
+                </div>
+              );
+              const priceRow=(
+                <div style={{display:"flex",alignItems:"center",gap:6,minWidth:0}}>
+                  {!item.priceOverridden
+                    ? <><div style={{fontSize:11,color:"#4a5170"}}>Rate: ${item.price}{item.unit?`/${item.unit}`:""}</div><button onClick={()=>updItem(item.id,"priceOverridden",true)} style={{background:"none",border:"1px solid #1c2035",color:"#9ca3bc",fontSize:11,padding:"3px 8px",borderRadius:8,cursor:"pointer"}}>Override</button></>
+                    : <><span style={{fontSize:11,color:"#4a5170"}}>$</span><input type="number" inputMode="decimal" value={item.price} onChange={e=>updItem(item.id,"price",e.target.value)} style={{...S.inp,width:90,fontSize:12}}/><button onClick={resetPrice} style={{background:"none",border:"1px solid #ef444430",color:"#ef4444",fontSize:11,padding:"3px 8px",borderRadius:8,cursor:"pointer"}}>Reset</button></>
+                  }
+                </div>
+              );
               return (
-                <div key={item.id} style={S.card}><div style={S.cp}>
+                <div key={item.id} style={{...S.card,border:item.fromPlanIdx!=null?"1px solid #8b5cf644":S.card.border}}><div style={S.cp}>
                   <div style={{display:"flex",justifyContent:"space-between",marginBottom:8}}>
-                    <div style={S.lbl}>{item.isCustom?"CUSTOM ITEM":mode==="plan"?"ONE-OFF ITEM":"LINE ITEM"}</div>
-                    {(items.length>1||item.isCustom)&&<button onClick={()=>delItem(item.id)} style={{background:"none",border:"none",color:"#4a5170",fontSize:15,cursor:"pointer"}}>✕</button>}
+                    <div style={{...S.lbl,color:item.fromPlanIdx!=null?"#8b5cf6":S.lbl.color}}>{item.fromPlanIdx!=null?"CHANGED FROM FLOOR PLAN":item.isCustom?"CUSTOM ITEM":mode==="plan"?"ONE-OFF ITEM":"LINE ITEM"}{item.sideLabel&&scope==="job"?` · ${item.sideLabel.toUpperCase()}`:""}</div>
+                    {(items.length>1||item.isCustom||mode==="plan")&&<button onClick={()=>delItem(item.id)} style={{background:"none",border:"none",color:"#4a5170",fontSize:item.fromPlanIdx!=null?11:15,cursor:"pointer"}}>{item.fromPlanIdx!=null?"Undo ✕":"✕"}</button>}
                   </div>
                   {item.isCustom ? (
                     <>
@@ -957,25 +1034,26 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
                           </button>
                         ))}
                       </div>
-                      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
-                        <div>
-                          <div style={{...S.lbl,fontSize:9}}>{item.unit||"QTY"}</div>
-                          <input type="number" value={item.qty} onChange={e=>updItem(item.id,"qty",e.target.value)} placeholder="0" style={S.inp}/>
+                      {scopeBar}
+                      {isSplit ? splitInputs : (
+                        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
+                          <div>
+                            <div style={{...S.lbl,fontSize:9}}>{unitLbl}{perSide?" PER SIDE":""}</div>
+                            <input type="number" inputMode="decimal" value={item.qty} onChange={e=>updItem(item.id,"qty",e.target.value)} placeholder="0" style={S.inp}/>
+                          </div>
+                          {amountBox}
                         </div>
-                        <div>
-                          <div style={{...S.lbl,fontSize:9}}>AMOUNT</div>
-                          <div style={{...S.inp,color:"#f0b429",fontWeight:700,display:"flex",alignItems:"center"}}>{fmt(amount)}</div>
-                        </div>
-                      </div>
+                      )}
                       <div style={{display:"flex",alignItems:"center",gap:6}}>
                         <span style={{fontSize:11,color:"#4a5170",flexShrink:0}}>$</span>
-                        <input type="number" value={item.price} onChange={e=>updItem(item.id,"price",e.target.value)} placeholder="0.00" style={{...S.inp,flex:1,fontSize:12}}/>
+                        <input type="number" inputMode="decimal" value={item.price} onChange={e=>updItem(item.id,"price",e.target.value)} placeholder="0.00" style={{...S.inp,flex:1,fontSize:12}}/>
                         <span style={{fontSize:11,color:"#4a5170",flexShrink:0}}>/{item.unit}</span>
                       </div>
                     </>
                   ) : (
                     <>
                       <select value={item.desc} onChange={e=>updItem(item.id,"desc",e.target.value)} style={{...S.sel,marginBottom:8}}>
+                        {!presets.some(p=>p.desc===item.desc)&&<option value={item.desc}>{item.desc}</option>}
                         {categories.length>0 ? (
                           categories.map(cat=>{
                             const catItems=presets.filter(p=>(p.categoryId||"cat_other")===cat.id);
@@ -984,45 +1062,40 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
                           })
                         ) : presets.map(p=><option key={p.desc} value={p.desc}>{p.desc}</option>)}
                       </select>
-                      {r.detail&&<div style={{background:"#0a0c12",border:"1px solid #1c2035",borderRadius:10,padding:"8px 12px",marginBottom:8,fontSize:12,color:"#4a5170"}}>{r.detail}</div>}
+                      {scopeBar}
+                      {!isSplit&&r.detail&&<div style={{background:"#0a0c12",border:"1px solid #1c2035",borderRadius:10,padding:"8px 12px",marginBottom:8,fontSize:12,color:"#4a5170"}}>{r.detail}{r.displayQty>1?` × ${r.displayQty}`:""}</div>}
                       {inputType==="quantity"&&(
                         <div style={{display:"flex",flexDirection:"column",gap:8}}>
-                          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
-                            <div>
-                              <div style={{...S.lbl,fontSize:9}}>{item.unit||"QTY"}</div>
-                              <input type="number" value={item.qty} onChange={e=>updItem(item.id,"qty",e.target.value)} placeholder="0" style={S.inp}/>
+                          {isSplit ? splitInputs : (
+                            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                              <div>
+                                <div style={{...S.lbl,fontSize:9}}>{unitLbl}{perSide?" PER SIDE":""}</div>
+                                <input type="number" inputMode="decimal" value={item.qty} onChange={e=>updItem(item.id,"qty",e.target.value)} placeholder="0" style={S.inp}/>
+                              </div>
+                              {amountBox}
                             </div>
-                            <div>
-                              <div style={{...S.lbl,fontSize:9}}>AMOUNT</div>
-                              <div style={{...S.inp,color:"#f0b429",fontWeight:700,display:"flex",alignItems:"center"}}>{fmt(amount)}</div>
-                            </div>
-                          </div>
-                          <div style={{display:"flex",alignItems:"center",gap:6}}>
-                            <div style={{flex:1,display:"flex",alignItems:"center",gap:6,minWidth:0}}>
-                              {!item.priceOverridden
-                                ? <><div style={{fontSize:11,color:"#4a5170"}}>Rate: ${item.price}/{item.unit}</div><button onClick={()=>updItem(item.id,"priceOverridden",true)} style={{background:"none",border:"1px solid #1c2035",color:"#9ca3bc",fontSize:11,padding:"3px 8px",borderRadius:8,cursor:"pointer"}}>Override</button></>
-                                : <><input type="number" value={item.price} onChange={e=>updItem(item.id,"price",e.target.value)} style={{...S.inp,width:80,fontSize:12}}/><button onClick={resetPrice} style={{background:"none",border:"1px solid #ef444430",color:"#ef4444",fontSize:11,padding:"3px 8px",borderRadius:8,cursor:"pointer"}}>Reset</button></>
-                              }
-                            </div>
-                            <button onClick={()=>updItem(item.id,"forceQty1",!fq1)}
-                              style={{flexShrink:0,background:fq1?"#f0b42920":"none",border:`1px solid ${fq1?"#f0b429":"#1c2035"}`,color:fq1?"#f0b429":"#4a5170",borderRadius:8,padding:"3px 8px",fontSize:11,cursor:"pointer",whiteSpace:"nowrap"}}>
-                              🔒 ×1 only
-                            </button>
-                          </div>
+                          )}
+                          {priceRow}
                         </div>
                       )}
                       {inputType==="fixed"&&(
-                        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"4px 0"}}>
-                          {!item.priceOverridden
-                            ? <><div style={{fontSize:14,fontWeight:700,color:"#f0b429"}}>{fmt(amount)}</div><button onClick={()=>updItem(item.id,"priceOverridden",true)} style={{background:"none",border:"1px solid #1c2035",color:"#9ca3bc",fontSize:11,padding:"3px 10px",borderRadius:8,cursor:"pointer"}}>Override</button></>
-                            : <><input type="number" value={item.price} onChange={e=>updItem(item.id,"price",e.target.value)} style={{...S.inp,width:90,fontSize:12}}/><button onClick={resetPrice} style={{background:"none",border:"1px solid #ef444430",color:"#ef4444",fontSize:11,padding:"3px 8px",borderRadius:8,cursor:"pointer"}}>Reset</button></>
-                          }
+                        <div style={{display:"flex",flexDirection:"column",gap:8}}>
+                          {isSplit ? splitInputs : (
+                            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                              <div>
+                                <div style={{...S.lbl,fontSize:9}}>HOW MANY{perSide?" PER SIDE":""}</div>
+                                <input type="number" inputMode="numeric" value={item.count??"1"} onChange={e=>updItem(item.id,"count",e.target.value)} placeholder="1" style={S.inp}/>
+                              </div>
+                              {amountBox}
+                            </div>
+                          )}
+                          {priceRow}
                         </div>
                       )}
                       {inputType==="manual_price"&&(
                         <div style={{display:"flex",alignItems:"center",gap:8}}>
                           <span style={{fontSize:11,color:"#4a5170"}}>$</span>
-                          <input type="number" value={item.price} onChange={e=>updItem(item.id,"price",e.target.value)} placeholder="0.00" style={{...S.inp,flex:1}}/>
+                          <input type="number" inputMode="decimal" value={item.price} onChange={e=>updItem(item.id,"price",e.target.value)} placeholder="0.00" style={{...S.inp,flex:1}}/>
                         </div>
                       )}
                     </>
@@ -1031,12 +1104,15 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
               );
             })}
 
-            <button onClick={addItem} style={{width:"100%",padding:13,background:"none",color:"#f0b429",borderRadius:12,border:"1px dashed #f0b42944",fontSize:13,fontWeight:600,cursor:"pointer",marginBottom:6}}>
-              + Add {mode==="plan"?"One-Off":"Line"} Item
-            </button>
-            <button onClick={()=>setItems(prev=>[...prev,blankCustomItem()])} style={{width:"100%",padding:11,background:"#8b5cf608",color:"#8b5cf6",borderRadius:12,border:"1px dashed #8b5cf655",fontSize:12,fontWeight:600,cursor:"pointer",marginBottom:12}}>
-              + Add Custom Item
-            </button>
+            <div style={S.card}><div style={S.cp}>
+              <div style={S.lbl}>ADD {mode==="plan"?"A ONE-OFF":"AN ITEM"} — TAP TO ADD</div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
+                {presets.map(p=>(
+                  <button key={p.desc} onClick={()=>addPreset(p)} style={{padding:"7px 10px",background:"#0a0c12",border:"1px solid #1c2035",borderRadius:100,color:"#c8cce0",fontSize:11,fontWeight:600,cursor:"pointer"}}>+ {p.desc}</button>
+                ))}
+                <button onClick={()=>setItems(prev=>[...prev.filter(i=>!isUntouched(i)),blankCustomItem()])} style={{padding:"7px 10px",background:"#8b5cf608",border:"1px dashed #8b5cf655",borderRadius:100,color:"#8b5cf6",fontSize:11,fontWeight:600,cursor:"pointer"}}>+ Custom item</button>
+              </div>
+            </div></div>
 
             <div style={S.card}><div style={S.cp}>
               <div style={S.lbl}>NOTES (optional)</div>

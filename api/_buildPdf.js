@@ -98,19 +98,32 @@ function buildPDF(data) {
     y = BX_Y + BX_H + 14;
 
     // ── Line items table ─────────────────────────────────────────────────────
-    const TBL_HDR_H = 22;
-    const ROW_H     = 22;
+    const TBL_HDR_H   = 22;
+    const ROW_H       = 22;
+    const ROWS_BOTTOM = 700;  // last point a row may reach before a new page
 
-    // Header row
-    doc.rect(M, y, CW, TBL_HDR_H).fill(NAVY);
-    let cx = M;
-    HEADERS.forEach((h, i) => {
-      const align = i >= 2 ? 'right' : 'left';
-      doc.fillColor('#94a3b8').font('Helvetica-Bold').fontSize(8)
-         .text(h, cx + 5, y + 7, { width: COLS[i] - 10, align, lineBreak: false });
-      cx += COLS[i];
-    });
-    y += TBL_HDR_H;
+    // Header row (drawn again at the top of any continuation page)
+    const drawTableHeader = () => {
+      doc.rect(M, y, CW, TBL_HDR_H).fill(NAVY);
+      let cx = M;
+      HEADERS.forEach((h, i) => {
+        const align = i >= 2 ? 'right' : 'left';
+        doc.fillColor('#94a3b8').font('Helvetica-Bold').fontSize(8)
+           .text(h, cx + 5, y + 7, { width: COLS[i] - 10, align, lineBreak: false });
+        cx += COLS[i];
+      });
+      y += TBL_HDR_H;
+    };
+    // Long invoices continue on a new page instead of running into the footer.
+    const newPage = () => {
+      doc.rect(0, 788, W, 4).fill(ACC);
+      doc.addPage();
+      doc.rect(0, 0, W, 4).fill(ACC);
+      doc.fillColor(MUTED).font('Helvetica-Bold').fontSize(9)
+         .text(`Invoice ${data.invoiceNum} (continued)`, M, 18, { lineBreak: false });
+      y = 40;
+    };
+    drawTableHeader();
 
     // Data rows
     const items = Array.isArray(data.lineItems) ? data.lineItems : [];
@@ -121,9 +134,6 @@ function buildPDF(data) {
       y += ROW_H;
     } else {
       items.forEach((item, idx) => {
-        const bg = idx % 2 === 0 ? '#ffffff' : '#f0f7ff';
-        doc.rect(M, y, CW, ROW_H).fill(bg);
-
         const cells = [
           item.itemLabel || item.item || item.desc || '',
           item.detail    || '',
@@ -131,6 +141,19 @@ function buildPDF(data) {
           money(item.unitPrice  ?? item.price  ?? 0),
           money(item.amount     ?? 0),
         ];
+
+        // A description too long for one line wraps and the row grows to fit.
+        // Single-line rows keep the standard height.
+        doc.font('Helvetica').fontSize(9);
+        const lineH   = doc.currentLineHeight();
+        const descH   = doc.heightOfString(cells[1], { width: COLS[1] - 10 });
+        const lines   = Math.max(1, Math.round(descH / lineH));
+        const rowH    = ROW_H + (lines - 1) * lineH;
+
+        if (y + rowH > ROWS_BOTTOM) { newPage(); drawTableHeader(); }
+
+        const bg = idx % 2 === 0 ? '#ffffff' : '#f0f7ff';
+        doc.rect(M, y, CW, rowH).fill(bg);
 
         let cx2 = M;
         cells.forEach((val, i) => {
@@ -150,29 +173,34 @@ function buildPDF(data) {
           }
 
           doc.fillColor(color).font(font).fontSize(cellSize)
-             .text(val, cx2 + 5, y + 7, { width: COLS[i] - 10, align, lineBreak: false });
+             .text(val, cx2 + 5, y + 7, i === 1
+               ? { width: COLS[i] - 10, align }
+               : { width: COLS[i] - 10, align, lineBreak: false });
           cx2 += COLS[i];
         });
 
         doc.strokeColor(GMED).lineWidth(0.5)
-           .moveTo(M, y + ROW_H).lineTo(M + CW, y + ROW_H).stroke();
-        y += ROW_H;
+           .moveTo(M, y + rowH).lineTo(M + CW, y + rowH).stroke();
+        y += rowH;
       });
     }
 
     // ── Notes ────────────────────────────────────────────────────────────────
     if (data.notes) {
+      doc.font('Helvetica').fontSize(9);
+      if (y + 16 + doc.heightOfString('NOTES: ' + data.notes, { width: CW }) > 680) newPage();
       y += 8;
       doc.strokeColor(GMED).lineWidth(0.5)
          .moveTo(M, y).lineTo(M + CW, y).stroke();
       y += 8;
       doc.fillColor(MUTED).font('Helvetica-Bold').fontSize(9)
-         .text('NOTES: ', M, y, { continued: true });
+         .text('NOTES: ', M, y, { continued: true, width: CW });
       doc.font('Helvetica').text(data.notes);
       y = doc.y + 8;
     }
 
     // ── Total Due box ────────────────────────────────────────────────────────
+    if (y + 12 + 34 + 16 > 716) newPage();
     y += 12;
     const TOT_W = 220;
     const TOT_H = 34;
