@@ -47,7 +47,13 @@ module.exports = async function handler(req, res) {
     });
 
     // 4. Fetch receipt images from Firebase Storage URLs
-    const allReceiptUrls = invoiceList.flatMap(d => d.receiptUrls || []);
+    // Only fetch receipts from this app's own Firebase Storage. Anything else is skipped,
+    // so this function can't be pointed at arbitrary addresses.
+    const isOwnReceipt = u => {
+      try { const x = new URL(u); return x.protocol === 'https:' && x.hostname === 'firebasestorage.googleapis.com'; }
+      catch { return false; }
+    };
+    const allReceiptUrls = invoiceList.flatMap(d => d.receiptUrls || []).filter(isOwnReceipt);
     const receiptBuffers = await Promise.all(
       allReceiptUrls.map(async (url, i) => {
         try {
@@ -96,6 +102,6 @@ module.exports = async function handler(req, res) {
     return res.status(200).json({ ok: true });
   } catch (err) {
     console.error('[send-invoice] fatal:', err);
-    return res.status(500).json({ error: err.message, stack: err.stack });
+    return res.status(500).json({ error: err.message });
   }
 };

@@ -145,7 +145,7 @@ const fmt       = n => "$" + Number(n).toLocaleString("en-US",{minimumFractionDi
 const todayStr  = () => { const d=new Date(); return `${d.getMonth()+1}/${d.getDate()}/${String(d.getFullYear()).slice(2)}`; };
 const nextNum   = (b,nums) => `${b.prefix}${String(nums[b.id]+1).padStart(3,"0")}`;
 const ageDays   = dateStr => { const [m,d,y]=dateStr.split("/"); const then=new Date(`20${y}`,m-1,d); return Math.floor((Date.now()-then)/(86400000)); };
-const itemFromPreset = (p,pm={}) => ({ id:Date.now()+Math.random(), desc:p.desc, item:p.item, unit:p.unit, qty:"", price:pm[p.desc]??p.price, inputType:p.inputType||"quantity", descTemplate:p.descTemplate||"", multiplyByUnits:p.multiplyByUnits??true, priceOverridden:false, forceQty1:false });
+const itemFromPreset = (p,pm={}) => ({ id:Date.now()+Math.random(), desc:p.desc, item:p.item, unit:p.unit, qty:"", price:pm[p.desc]??p.price, inputType:p.inputType||"quantity", descTemplate:p.descTemplate||"", multiplyByUnits:p.multiplyByUnits??true, categoryId:p.categoryId||"cat_other", priceOverridden:false, forceQty1:false });
 // Starter line: first item from the live list in Settings (falls back to the built-in list while it loads).
 const blankItem = (pm={},presets=LINE_ITEM_PRESETS) => itemFromPreset(presets[0]||LINE_ITEM_PRESETS[0],pm);
 const blankCustomItem = () => ({ id:Date.now()+Math.random(), isCustom:true, desc:"", item:"Other", unit:"job", qty:"1", price:"0", inputType:"quantity", multiplyByUnits:false, priceOverridden:false, categoryId:"cat_other" });
@@ -583,7 +583,7 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
   const delItem=id=>setItems(items.filter(i=>i.id!==id));
   const updItem=(id,f,v)=>setItems(items.map(it=>{
     if(it.id!==id)return it;
-    if(f==="desc"&&!it.isCustom){const p=presets.find(p=>p.desc===v);return p?{...it,desc:v,item:p.item,unit:p.unit,price:prices[p.desc]??p.price,inputType:p.inputType||"quantity",descTemplate:p.descTemplate||"",multiplyByUnits:p.multiplyByUnits??true,qty:"",priceOverridden:false,forceQty1:false,scope:undefined,sideQty:undefined,sideLabel:undefined,count:undefined}:it;}
+    if(f==="desc"&&!it.isCustom){const p=presets.find(p=>p.desc===v);return p?{...it,desc:v,item:p.item,unit:p.unit,price:prices[p.desc]??p.price,inputType:p.inputType||"quantity",descTemplate:p.descTemplate||"",multiplyByUnits:p.multiplyByUnits??true,categoryId:p.categoryId||"cat_other",qty:"",priceOverridden:false,forceQty1:false,scope:undefined,sideQty:undefined,sideLabel:undefined,count:undefined}:it;}
     if(f==="price")return{...it,price:v,priceOverridden:true};
     if(f==="categoryId"&&it.isCustom){const cat=categories.find(c=>c.id===v);return {...it,categoryId:v,inputType:cat?.defaults?.inputType||"quantity",unit:cat?.defaults?.unit||"job",multiplyByUnits:cat?.defaults?.multiplyByUnits??false,scope:undefined,sideQty:undefined,sideLabel:undefined};}
     return{...it,[f]:v};
@@ -765,8 +765,13 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
         {/* STEP 1 */}
         {step===1&&(
           <>
-            {builders.map(b=>(
-              <div key={b.id} onClick={()=>{setBId(b.id);setStep(2);}} style={{...S.card,border:`1px solid ${bId===b.id?b.color:"#1c2035"}`,background:bId===b.id?b.color+"12":"#12151f",cursor:"pointer"}}>
+            {bundle.length>0&&(
+              <div style={{fontSize:11,color:"#9ca3bc",background:"#f0b42910",border:"1px solid #f0b42930",borderRadius:10,padding:"10px 12px",marginBottom:10}}>
+                Adding to a bundle that emails {bundle[0].builder.email}. Only builders with that email can be added; send this bundle first to invoice someone else.
+              </div>
+            )}
+            {builders.map(b=>{const blocked=bundle.length>0&&(b.email||"").trim().toLowerCase()!==(bundle[0].builder.email||"").trim().toLowerCase();return (
+              <div key={b.id} onClick={()=>{if(blocked)return;setBId(b.id);setStep(2);}} style={{...S.card,border:`1px solid ${bId===b.id?b.color:"#1c2035"}`,background:bId===b.id?b.color+"12":"#12151f",cursor:blocked?"not-allowed":"pointer",opacity:blocked?0.35:1}}>
                 <div style={{...S.cp,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                   <div>
                     <div style={{fontSize:14,fontWeight:600,color:"#e8eaf0"}}>{b.name}</div>
@@ -775,7 +780,7 @@ function CreateScreen({builders,setScreen,builderNums,floorPlans,prices,toast,du
                   {bId===b.id&&<span style={{color:b.color,fontSize:18,fontWeight:700}}>✓</span>}
                 </div>
               </div>
-            ))}
+            );})}
           </>
         )}
 
@@ -1205,7 +1210,6 @@ function TrackerScreen({builders,invoices,setScreen,tBld,setTBld,onDuplicate,onV
   const w = useWindowWidth();
   const isTablet = w >= 768;
   const isDesktop = w >= 1024;
-  useEffect(()=>{ setTBld(null); },[resetKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const [confirmPay,setConfirmPay]=useState(null);
   const [confirmDelete,setConfirmDelete]=useState(null);
   const [showManual,setShowManual]=useState(false);
@@ -1389,7 +1393,7 @@ function TrackerScreen({builders,invoices,setScreen,tBld,setTBld,onDuplicate,onV
 
 // ─── FINANCE SCREEN ──────────────────────────────────────────────────────────
 
-function HistoryScreen({builders, invoices, paid, onResend, resetKey, categories=[]}) {
+function HistoryScreen({builders, invoices, paid, onResend, resetKey, categories=[], presets=[]}) {
   const w = useWindowWidth();
   const isTablet = w >= 768;
   const isDesktop = w >= 1024;
@@ -1488,7 +1492,7 @@ function HistoryScreen({builders, invoices, paid, onResend, resetKey, categories
               <div style={{background:"#10b98115",borderRadius:12,padding:"14px",border:"1px solid #10b98130"}}>
                 <div style={{fontSize:9,fontWeight:700,color:"#10b981",letterSpacing:"0.12em",marginBottom:4}}>YEAR TO DATE</div>
                 <div style={{fontSize:20,fontWeight:800,color:"#10b981"}}>{fmt(ytd)}</div>
-                <div style={{fontSize:10,color:"#4a5170",marginTop:2}}>{paidYear.length} invoices paid</div>
+                <div style={{fontSize:10,color:"#4a5170",marginTop:2}}>{paidYear.length} invoices sent</div>
               </div>
               <div style={{background:"#3b82f615",borderRadius:12,padding:"14px",border:"1px solid #3b82f630"}}>
                 <div style={{fontSize:9,fontWeight:700,color:"#3b82f6",letterSpacing:"0.12em",marginBottom:4}}>AVG PER INVOICE</div>
@@ -1576,12 +1580,19 @@ function HistoryScreen({builders, invoices, paid, onResend, resetKey, categories
 
             {/* Category breakdown */}
             {(() => {
+              // Most lines don't carry a category of their own; look it up from the item they were built from.
+              const presetCat = Object.fromEntries(presets.map(p=>[p.desc,p.categoryId||"cat_other"]));
+              const known = new Set(categories.map(c=>c.id));
+              const catOf = li => { const c = li.categoryId||presetCat[li.desc]||"cat_other"; return known.has(c)?c:"cat_other"; };
               const catTotals = categories.map(cat => {
                 const total = paidYear.reduce((s,inv) =>
-                  s + (inv.lineItems||[]).filter(li=>li.categoryId===cat.id).reduce((ss,li)=>ss+(li.amount||0),0), 0);
+                  s + (inv.lineItems||[]).filter(li=>catOf(li)===cat.id).reduce((ss,li)=>ss+(li.amount||0),0), 0);
                 return {...cat,total};
               }).filter(c=>c.total>0).sort((a,b)=>b.total-a.total);
               if (!catTotals.length) return null;
+              // Invoices logged by hand have no line items; show them so the list adds up to the year.
+              const itemized = catTotals.reduce((s,c)=>s+c.total,0);
+              if (ytd-itemized>0.5) catTotals.push({id:"_none",name:"Not itemized (logged by hand)",color:"#3a3f55",total:ytd-itemized});
               const catGrand = catTotals.reduce((s,c)=>s+c.total,0);
               return (
                 <div style={{...S.card,marginTop:4}}><div style={S.cp}>
@@ -2722,6 +2733,7 @@ export default function App() {
   const [financeError, setFinanceError] = useState(false);
 
   const syncReady = useRef(false); // true after background getDocs chain completes
+  const savedBuilderIds = useRef(new Set()); // builders that already exist in Firestore
 
   const [toast,setToast]=useState(null);
   const [duplicateFrom,setDuplicateFrom]=useState(null);
@@ -2791,6 +2803,7 @@ export default function App() {
           await batch.commit();
 
           setBuilders(INIT_BUILDERS);
+          savedBuilderIds.current = new Set(INIT_BUILDERS.map(b=>b.id));
           setBuilderNums(Object.fromEntries(INIT_BUILDERS.map(b=>[b.id,b.lastNum])));
           setFloorPlans(Object.fromEntries(INIT_BUILDERS.map(b=>[b.id,[]])));
           setPrices(Object.fromEntries(LINE_ITEM_PRESETS.map(p=>[p.desc,p.price])));
@@ -2806,6 +2819,7 @@ export default function App() {
 
           const bList = buildersSnap.docs.map(d => d.data());
           setBuilders(bList);
+          savedBuilderIds.current = new Set(bList.map(b=>b.id));
           setBuilderNums(Object.fromEntries(bList.map(b=>[b.id,b.lastNum])));
 
           const fp = {};
@@ -2875,7 +2889,18 @@ export default function App() {
   // ── Write-back watchers for Settings-managed collections ────────────────────
   useEffect(() => {
     if (!syncReady.current || builders.length === 0) return;
-    builders.forEach(b => setDoc(doc(db,"builders",b.id), b));
+    builders.forEach(b => {
+      if (savedBuilderIds.current.has(b.id)) {
+        // Save the builder's info but never its invoice counter: the copy held
+        // here goes stale as invoices are created (on this device or another),
+        // and writing it back rewound invoice numbers.
+        const { lastNum, ...info } = b;
+        setDoc(doc(db,"builders",b.id), info, { merge:true });
+      } else {
+        setDoc(doc(db,"builders",b.id), b); // brand-new builder: write everything once
+        savedBuilderIds.current.add(b.id);
+      }
+    });
   }, [builders]);
 
   useEffect(() => {
@@ -2910,8 +2935,14 @@ export default function App() {
   const deleteInvoice = async (inv) => {
     const builderId = inv.builder;
     const prevNum = builderNums[builderId] ?? 0;
-    const newNum = Math.max(0, prevNum - 1);
     await deleteDoc(doc(db,"invoices",String(inv.id)));
+    // Hand the number back only when the deleted invoice was the newest one for
+    // this builder. Deleting an older invoice used to rewind the counter too,
+    // which made the next new invoice reuse a number already in use.
+    const b = builders.find(x => x.id === builderId);
+    const invN = b ? parseInt(String(inv.invoiceNum||"").slice(b.prefix.length), 10) : NaN;
+    if (invN !== prevNum || prevNum <= 0) return;
+    const newNum = prevNum - 1;
     setBuilderNums(prev => ({...prev,[builderId]:newNum}));
     await updateDoc(doc(db,"builders",builderId), {lastNum:newNum});
   };
@@ -2919,6 +2950,7 @@ export default function App() {
   const deleteBuilder = async (builderId) => {
     await deleteDoc(doc(db,"builders",builderId));
     await deleteDoc(doc(db,"floorPlans",builderId));
+    savedBuilderIds.current.delete(builderId);
     setBuilders(prev => prev.filter(b => b.id !== builderId));
     setFloorPlans(prev => { const next={...prev}; delete next[builderId]; return next; });
     setBuilderNums(prev => { const next={...prev}; delete next[builderId]; return next; });
@@ -3139,12 +3171,13 @@ export default function App() {
     home:        <HomeScreen builders={builders} invoices={invoices} paid={paid} setScreen={setScreen} setTBld={setTBld}/>,
     c1:          <CreateScreen builders={builders} setScreen={setScreen} builderNums={builderNums} floorPlans={floorPlans} prices={prices} toast={showToast} duplicateFrom={duplicateFrom} onInvoiceCreated={createInvoice} onSendInvoice={sendInvoice} savedAddresses={savedAddresses} presets={allPresets} categories={categories}/>,
     tracker:     <TrackerScreen builders={builders} invoices={invoices} setScreen={setScreen} tBld={tBld} setTBld={setTBld} onDuplicate={handleDuplicate} onViewInvoice={handleViewInvoice} onMarkPaid={markPaid} onDeleteInvoice={deleteInvoice} onSaveManualInvoice={saveManualInvoice} resetKey={resetKey}/>,
-    history:     <HistoryScreen builders={builders} invoices={invoices} paid={paid} onResend={handleResend} resetKey={resetKey} categories={categories}/>,
+    history:     <HistoryScreen builders={builders} invoices={invoices} paid={paid} onResend={handleResend} resetKey={resetKey} categories={categories} presets={allPresets}/>,
     contractors: <ContractorsScreen workers={workers} payments={payments} onAddWorker={addWorkerFn} onUpdateWorker={updateWorkerFn} onRemoveWorker={removeWorkerFn} onAddPayment={addPaymentFn} onDeletePayment={deletePaymentFn} resetKey={resetKey}/>,
     settings:    <SettingsScreen builders={builders} setBuilders={setBuilders} floorPlans={floorPlans} setFloorPlans={setFloorPlans} builderNums={builderNums} setBuilderNums={setBuilderNums} prices={prices} setPrices={setPrices} onDeleteBuilder={deleteBuilder} toast={showToast} presets={allPresets} customPresets={customPresets} saveCustomPreset={saveCustomPreset} deleteCustomPreset={deleteCustomPreset} resetKey={resetKey} categories={categories} saveCategory={saveCategory} deleteCategory={deleteCategory} savedAddresses={savedAddresses} deleteAddress={deleteAddress} updateAddress={updateAddress} rebuildAddresses={rebuildAddresses}/>,
   };
 
-  const navSetScreen = s => { if(s==="c1") setDuplicateFrom(null); setScreen(s); setResetKey(k=>k+1); };
+  // Tapping Tracker in the nav shows every builder; "View in tracker" from Home keeps its builder filter.
+  const navSetScreen = s => { if(s==="c1") setDuplicateFrom(null); if(s==="tracker") setTBld(null); setScreen(s); setResetKey(k=>k+1); };
 
   return (
     <div style={S.app}>
