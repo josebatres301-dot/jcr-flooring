@@ -23,7 +23,12 @@
     "build": "CI=false react-scripts build",
     "test": "react-scripts test",
     "eject": "react-scripts eject",
-    "test:rules": "npx --yes firebase-tools@14 emulators:exec --only firestore,storage,auth --project demo-jcr \"node --test tests/*.test.mjs\""
+    "test:rules": "npx --yes firebase-tools@14 emulators:exec --only firestore,storage,auth --project demo-jcr \"node --test --test-concurrency=1 tests/*.test.mjs\"",
+    "local:emulators": "npx --yes firebase-tools@14 emulators:start --only firestore,auth,storage --project demo-jcr",
+    "local:seed": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 GCLOUD_PROJECT=demo-jcr node scripts/dev-seed.mjs",
+    "local:api": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 FIREBASE_STORAGE_EMULATOR_HOST=127.0.0.1:9199 GCLOUD_PROJECT=demo-jcr node scripts/dev-api.js",
+    "local:app": "REACT_APP_USE_EMULATORS=true react-scripts start",
+    "local:walkthrough": "node scripts/local-walkthrough.js"
   },
   "eslintConfig": {
     "extends": [

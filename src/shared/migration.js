@@ -98,10 +98,12 @@ function migrate(old, { companyId, ownerEmail, profile = {}, nowISO = new Date()
   ];
   for (const b of builders) {
     put(`customers/${b._id || b.id}`, { name: b.name || "", billTo: b.company || b.name || "", email: b.email || "", prefix: b.prefix || "", color: b.color || "#64748b", numberPad: 3, firstNumber: 1 });
-    const used = allOld.filter(x => x.d.builder === b.id).map(x => numberSeq(x.d.invoiceNum, b.prefix)).filter(n => n != null);
+    const usedDocs = allOld.filter(x => x.d.builder === b.id && numberSeq(x.d.invoiceNum, b.prefix) != null);
+    const used = usedDocs.map(x => numberSeq(x.d.invoiceNum, b.prefix));
     const maxUsed = used.length ? Math.max(...used) : 0;
+    const maxNum = usedDocs.find(x => numberSeq(x.d.invoiceNum, b.prefix) === maxUsed)?.d.invoiceNum;
     const last = Math.max(num(b.lastNum), maxUsed);
-    if (maxUsed > num(b.lastNum)) issues.push(`${b.name}: counter was ${b.lastNum} but ${b.prefix}${maxUsed} exists; next number continues from ${last}.`);
+    if (maxUsed > num(b.lastNum)) issues.push(`${b.name}: counter was ${b.lastNum} but ${maxNum} exists; next number continues from ${last}.`);
     put(`counters/${b._id || b.id}`, { last });
   }
 

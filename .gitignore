@@ -26,3 +26,5 @@ yarn-error.log*
 # emulator logs
 *-debug.log
 .firebase/
+dev-mail/
+local-shots/

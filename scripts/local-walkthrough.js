@@ -1,0 +1,61 @@
+const { chromium } = require("playwright");
+// Local only: clicks through the app on the emulators (fake data) and saves
+// screenshots. Needs local:emulators, local:seed, local:api and local:app running.
+const fs = require("fs");
+const out = process.env.SHOTS_DIR || "local-shots";
+fs.mkdirSync(out, { recursive: true });
+const scale = Number(process.env.SCALE || 1);
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: scale });
+  const errors = [];
+  page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
+  page.on("pageerror", e => errors.push("PAGEERROR " + e.message));
+  const shot = async (name, full = false) => { await page.waitForTimeout(700); await page.screenshot({ path: `${out}/${name}.png`, fullPage: full }); console.log("shot", name); };
+  await page.goto("http://localhost:3000/");
+  await page.getByText("Test sign-in (local only)").click();
+  await page.getByRole("heading", { name: "Invoices" }).waitFor({ timeout: 20000 });
+  await shot("01-inbox-outstanding", true);
+  // New invoice from the Builder One page
+  await page.getByRole("button", { name: "+ New" }).click();
+  await page.getByText("Pick a customer").waitFor();
+  await page.getByText("Pick a customer").click();
+  await page.getByRole("button", { name: /Builder One/ }).click();
+  const addr = page.getByLabel("Street address");
+  await addr.fill("1409/11 N Hornet Ln"); await addr.press("Enter");
+  await page.getByLabel("City").fill("Newton, KS 67114"); await page.getByLabel("City").press("Enter");
+  await page.getByRole("button", { name: /2 Story Plan A/ }).click();
+  await page.waitForTimeout(500);
+  // one-off line
+  const add = page.getByLabel("Add a line");
+  await add.fill("Return trip for punch list"); await add.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  await page.getByLabel("Item (printed in the Items column)").fill("Other").catch(() => {});
+  await page.locator(".sheet input[inputmode=decimal]").nth(1).fill("100");
+  await shot("03-line-sheet");
+  await page.getByRole("button", { name: "Done" }).click();
+  await shot("02-builder", true);
+  await page.getByRole("button", { name: "Preview & send" }).click();
+  await page.getByRole("dialog").waitFor();
+  await shot("04-send");
+  await page.getByRole("button", { name: "Preview PDF" }).first().click();
+  await page.waitForTimeout(2500);
+  await shot("05-preview");
+  await page.getByRole("button", { name: "Close" }).last().click();
+  await page.getByRole("button", { name: /^Send / }).click();
+  await page.getByRole("heading", { name: "Invoices" }).waitFor({ timeout: 20000 });
+  await shot("06-after-send", true);
+  await page.goto("http://localhost:3000/#/customers/b1"); await shot("07-ledger", true);
+  await page.goto("http://localhost:3000/#/money"); await shot("08-money", true);
+  await page.goto("http://localhost:3000/#/settings/plans/b1_p1"); await shot("09-plan-editor", true);
+  await page.goto("http://localhost:3000/#/invoices?tab=owed");
+  await page.getByRole("heading", { name: "Invoices" }).waitFor();
+  await page.locator('button[aria-label="Select"]').first().click();
+  await page.locator('button[aria-label="Select"]').first().click();
+  await page.getByRole("button", { name: "Record payment" }).click();
+  await shot("10-record-payment");
+  await page.getByRole("button", { name: /Save payment/ }).click();
+  await shot("11-after-payment", true);
+  console.log("ERRORS:\n" + errors.join("\n"));
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });
