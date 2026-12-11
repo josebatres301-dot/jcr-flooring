@@ -1,0 +1,20 @@
+rules_version = '2';
+
+// Receipts and logos live under companies/{companyId}/. Only signed-in members
+// of that company can read or upload them.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function memberOf(cid) {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && firestore.get(/databases/(default)/documents/memberships/$(request.auth.token.email.lower())).data.companyId == cid;
+    }
+
+    match /companies/{cid}/{rest=**} {
+      allow read, delete: if memberOf(cid);
+      allow create, update: if memberOf(cid)
+        && request.resource.size < 15 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*|application/pdf');
+    }
+  }
+}

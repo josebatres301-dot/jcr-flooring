@@ -1,0 +1,61 @@
+rules_version = '2';
+
+// Only signed-in members of a company can read or write that company's data.
+// Everything else, including the old top-level collections, is closed to the
+// app (the server functions and the copy script use admin access).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true;
+    }
+    function membership() {
+      return /databases/$(database)/documents/memberships/$(request.auth.token.email.lower());
+    }
+    function memberOf(cid) {
+      return signedIn() && exists(membership()) && get(membership()).data.companyId == cid;
+    }
+    function keepsCompany(cid) {
+      return request.resource.data.companyId == cid;
+    }
+
+    // Who may use which company. Written only by an admin (the copy script).
+    match /memberships/{email} {
+      allow get: if signedIn() && request.auth.token.email.lower() == email;
+    }
+
+    match /companies/{cid} {
+      allow get: if memberOf(cid);
+
+      // Invoice numbers are only ever handed out by the server, in a transaction.
+      match /counters/{id} {
+        allow read: if memberOf(cid);
+      }
+
+      match /invoices/{id} {
+        allow read: if memberOf(cid);
+        // New invoices start as unnumbered drafts.
+        allow create: if memberOf(cid) && keepsCompany(cid)
+          && request.resource.data.status == 'draft'
+          && request.resource.data.get('number', null) == null
+          && request.resource.data.get('numberSeq', null) == null;
+        // The app can never set or change a number, and can't mark a draft sent.
+        allow update: if memberOf(cid) && keepsCompany(cid)
+          && request.resource.data.get('number', null) == resource.data.get('number', null)
+          && request.resource.data.get('numberSeq', null) == resource.data.get('numberSeq', null)
+          && (request.resource.data.status == resource.data.status
+              || (resource.data.status != 'draft' && request.resource.data.status in ['sent', 'paid', 'void']));
+        // Only drafts can be deleted; numbered invoices are voided instead.
+        allow delete: if memberOf(cid) && resource.data.status == 'draft';
+      }
+
+      match /{coll}/{id} {
+        allow read: if memberOf(cid) && coll in ['customers', 'items', 'templates', 'addresses', 'moneyIn', 'settings'];
+        allow create, update: if memberOf(cid) && keepsCompany(cid) && coll in ['customers', 'items', 'templates', 'addresses', 'moneyIn', 'settings'];
+        allow delete: if memberOf(cid) && coll in ['customers', 'items', 'templates', 'addresses', 'moneyIn'];
+      }
+    }
+  }
+}

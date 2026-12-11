@@ -24,6 +24,8 @@ const money = n =>
   '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 // ─── PDF generation ───────────────────────────────────────────────────────────
+// data: { profile, logo?, invoiceNum, date, amountCents, billTo, address, city,
+//         rows: [{ label, description, qty, priceCents, amountCents }], notes }
 function buildPDF(data) {
   return new Promise((resolve, reject) => {
     const doc    = new PDFDocument({ margin: 0, size: 'LETTER' });
@@ -42,11 +44,16 @@ function buildPDF(data) {
     const HDR_H = 96;
     doc.rect(0, y, W, HDR_H).fill(NAVY);
 
+    const p = data.profile || {};
+    let tx = M;
+    if (data.logo) {
+      try { doc.image(data.logo, M, y + 14, { fit: [64, 64] }); tx = M + 76; } catch (e) { /* unreadable logo: skip it */ }
+    }
     doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(13)
-       .text('JCR Flooring LLC', M, y + 16, { lineBreak: false });
-    doc.fillColor('#93c5fd').font('Helvetica').fontSize(10)
-       .text('Jose Cigarroa', M, y + 34, { lineBreak: false });
-    doc.text('3517 N Park Pl · Wichita, KS 67204', M, y + 47, { lineBreak: false });
+       .text(p.businessName || '', tx, y + 16, { lineBreak: false });
+    doc.fillColor('#93c5fd').font('Helvetica').fontSize(10);
+    const headerLines = [p.ownerName, [p.addressLine, p.cityLine].filter(Boolean).join(' · '), p.phone].filter(Boolean);
+    headerLines.slice(0, 3).forEach((t, i) => doc.text(t, tx, y + 34 + i * 13, { lineBreak: false }));
 
     doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(22)
        .text('INVOICE', M, y + 12, { width: CW, align: 'right', lineBreak: false });
@@ -69,7 +76,7 @@ function buildPDF(data) {
     doc.fillColor('#93c5fd').font('Helvetica-Bold').fontSize(8)
        .text('AMOUNT DUE', M, y + 10, { lineBreak: false });
     doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(24)
-       .text(money(data.amount), M, y + 20, { lineBreak: false });
+       .text(money(data.amountCents / 100), M, y + 20, { lineBreak: false });
     y += BNR_H;
 
     // ── Bill To / Job Site boxes ─────────────────────────────────────────────
@@ -81,15 +88,14 @@ function buildPDF(data) {
     doc.fillColor(ACC).font('Helvetica-Bold').fontSize(8)
        .text('BILL TO', M + 10, BX_Y + 10, { lineBreak: false });
     doc.fillColor(DARK).font('Helvetica-Bold').fontSize(11)
-       .text(data.builderCompany || '', M + 10, BX_Y + 24, { width: BX_W - 20, lineBreak: false });
+       .text(data.billTo || '', M + 10, BX_Y + 24, { width: BX_W - 20, lineBreak: false });
 
     const BX2 = M + BX_W + 10;
     doc.rect(BX2, BX_Y, BX_W, BX_H).fillAndStroke(GLT, GMED);
     doc.fillColor(ACC).font('Helvetica-Bold').fontSize(8)
        .text('JOB SITE', BX2 + 10, BX_Y + 10, { lineBreak: false });
-    const streetOnly = (data.address || '').split(' · ')[0];
     doc.fillColor(DARK).font('Helvetica-Bold').fontSize(11)
-       .text(streetOnly, BX2 + 10, BX_Y + 24, { width: BX_W - 20, lineBreak: false });
+       .text(data.address || '', BX2 + 10, BX_Y + 24, { width: BX_W - 20, lineBreak: false });
     if (data.city) {
       doc.fillColor(MUTED).font('Helvetica').fontSize(9)
          .text(data.city, BX2 + 10, BX_Y + 40, { width: BX_W - 20, lineBreak: false });
@@ -126,7 +132,7 @@ function buildPDF(data) {
     drawTableHeader();
 
     // Data rows
-    const items = Array.isArray(data.lineItems) ? data.lineItems : [];
+    const items = Array.isArray(data.rows) ? data.rows : [];
     if (items.length === 0) {
       doc.rect(M, y, CW, ROW_H).fill('#ffffff');
       doc.fillColor(MUTED).font('Helvetica').fontSize(10)
@@ -135,11 +141,11 @@ function buildPDF(data) {
     } else {
       items.forEach((item, idx) => {
         const cells = [
-          item.itemLabel || item.item || item.desc || '',
-          item.detail    || '',
-          String(item.displayQty ?? item.qty ?? ''),
-          money(item.unitPrice  ?? item.price  ?? 0),
-          money(item.amount     ?? 0),
+          item.label || '',
+          item.description || '',
+          String(item.qty ?? ''),
+          money((item.priceCents || 0) / 100),
+          money((item.amountCents || 0) / 100),
         ];
 
         // A description too long for one line wraps and the row grows to fit.
@@ -209,7 +215,7 @@ function buildPDF(data) {
     doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(11)
        .text('TOTAL DUE', TOT_X + 12, y + 10, { lineBreak: false });
     doc.fillColor(LBLUE).font('Helvetica-Bold').fontSize(14)
-       .text(money(data.amount), TOT_X + 12, y + 8, { width: TOT_W - 24, align: 'right', lineBreak: false });
+       .text(money(data.amountCents / 100), TOT_X + 12, y + 8, { width: TOT_W - 24, align: 'right', lineBreak: false });
     y += TOT_H + 16;
 
     // ── Footer ───────────────────────────────────────────────────────────────
@@ -217,8 +223,8 @@ function buildPDF(data) {
     doc.strokeColor(LBLUE).lineWidth(2)
        .moveTo(M, FOOT_Y).lineTo(M + CW, FOOT_Y).stroke();
     doc.fillColor(MUTED).font('Helvetica').fontSize(9)
-       .text('Thank you for your business. Please remit payment upon receipt.', M, FOOT_Y + 10, { lineBreak: false });
-    doc.text('jcrflooringllc@gmail.com · JCR Flooring LLC · Wichita, KS 67204', M, FOOT_Y + 22, { lineBreak: false });
+       .text(p.footer || '', M, FOOT_Y + 10, { lineBreak: false });
+    doc.text([p.email, p.businessName, p.cityLine].filter(Boolean).join(' · '), M, FOOT_Y + 22, { lineBreak: false });
 
     // ── Bottom accent line ───────────────────────────────────────────────────
     doc.rect(0, 788, W, 4).fill(ACC);

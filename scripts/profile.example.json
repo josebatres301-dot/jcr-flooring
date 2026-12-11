@@ -1,0 +1,10 @@
+{
+  "businessName": "Your Business LLC",
+  "ownerName": "Your Name",
+  "addressLine": "123 Main St",
+  "cityLine": "Wichita, KS 67204",
+  "email": "billing@example.com",
+  "phone": "",
+  "footer": "Thank you for your business. Please remit payment upon receipt.",
+  "paymentTermsDays": 14
+}

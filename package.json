@@ -9,6 +9,7 @@
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^13.5.0",
     "firebase": "^12.12.1",
+    "firebase-admin": "^13.10.0",
     "googleapis": "^171.4.0",
     "nodemailer": "^8.0.5",
     "pdfkit": "^0.18.0",
@@ -21,7 +22,8 @@
     "start": "react-scripts start",
     "build": "CI=false react-scripts build",
     "test": "react-scripts test",
-    "eject": "react-scripts eject"
+    "eject": "react-scripts eject",
+    "test:rules": "npx --yes firebase-tools@14 emulators:exec --only firestore,storage,auth --project demo-jcr \"node --test tests/*.test.mjs\""
   },
   "eslintConfig": {
     "extends": [
@@ -40,5 +42,8 @@
       "last 1 firefox version",
       "last 1 safari version"
     ]
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2"
   }
 }

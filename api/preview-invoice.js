@@ -1,20 +1,19 @@
-const { buildPDF } = require('./_buildPdf');
+// POST /api/preview-invoice  { invoiceId, offset? }  → application/pdf
+// Requires a signed-in member. Builds the PDF from the saved invoice.
+const { route } = require("./_lib/http");
+const { requireMember } = require("./_lib/auth");
+const fb = require("./_lib/firebaseAdmin");
+const { previewInvoice } = require("./_lib/invoices");
 
-module.exports = async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  if (req.method === 'OPTIONS') return res.status(200).end();
-  if (req.method !== 'POST')   return res.status(405).json({ error: 'Method not allowed' });
+const makeHandler = (deps = {}) => route(async (req, res, body) => {
+  const db = deps.db || fb.db();
+  const member = await requireMember(req, { auth: deps.auth || fb.auth(), db });
+  const pdf = await previewInvoice({ db, bucket: deps.bucket || fb.bucket(), companyId: member.companyId, invoiceId: body.invoiceId, offset: body.offset });
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Length", pdf.length);
+  res.setHeader("Cache-Control", "no-store");
+  res.status(200).send(pdf);
+});
 
-  try {
-    const data = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
-    const pdf = await buildPDF(data);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Length', pdf.length);
-    res.status(200).send(pdf);
-  } catch (err) {
-    console.error('[preview-invoice]', err);
-    res.status(500).json({ error: err.message });
-  }
-};
+module.exports = makeHandler();
+module.exports.makeHandler = makeHandler;
