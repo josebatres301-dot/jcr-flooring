@@ -40,6 +40,18 @@ environment variables for **Preview only**:
 | `FIREBASE_STORAGE_BUCKET` | e.g. `jcr-staging.appspot.com` |
 | `GMAIL_*` | the same mail settings as now; or point the test customers' emails at your own inbox |
 
+Set these for **this branch only** (Preview → the branch name). Preview and
+Production share the existing variables, so don't edit those: they're live.
+
+**Google sign-in:** browsers block the sign-in redirect unless Firebase's
+sign-in page is on the app's own domain. `vercel.mjs` takes care of the
+forwarding. Each domain the app runs on also needs:
+1. `REACT_APP_FIREBASE_AUTH_DOMAIN` set to the app's domain (no `https://`),
+   not the `firebaseapp.com` one.
+2. `https://<app domain>/__/auth/handler` added to the Google OAuth web
+   client's Authorized redirect URIs.
+3. The domain added under Authentication → Settings → Authorized domains.
+
 Tip: on staging, change each customer's email to your own address before
 sending test invoices, so nothing reaches a builder.
 
@@ -49,7 +61,8 @@ sending test invoices, so nothing reaches a builder.
 3. Run the copy on the real project: dry run, read the report, then
    `--write --confirm-project <real id>`. The old collections are left as
    they are, as the backup.
-4. Merge the branch to `main`; Vercel deploys it.
+4. Set up Google sign-in for the live domain (the three items under "Google
+   sign-in" in step 3), then merge the branch to `main`; Vercel deploys it.
 5. Sign in with Google and check: invoices, customers, floor plans, items,
    addresses and totals match; the next number for each customer is right.
 
