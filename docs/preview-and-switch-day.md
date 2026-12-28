@@ -44,7 +44,7 @@ Set these for **this branch only** (Preview → the branch name). Preview and
 Production share the existing variables, so don't edit those: they're live.
 
 **Google sign-in:** browsers block the sign-in redirect unless Firebase's
-sign-in page is on the app's own domain. `vercel.mjs` takes care of the
+sign-in page is on the app's own domain. `vercel.json` takes care of the
 forwarding. Each domain the app runs on also needs:
 1. `REACT_APP_FIREBASE_AUTH_DOMAIN` set to the app's domain (no `https://`),
    not the `firebaseapp.com` one.

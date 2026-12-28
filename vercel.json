@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "routes": [
+    {
+      "src": "/__/auth/(.*)",
+      "dest": "https://${REACT_APP_FIREBASE_PROJECT_ID}.firebaseapp.com/__/auth/$1",
+      "env": ["REACT_APP_FIREBASE_PROJECT_ID"]
+    }
+  ]
+}
