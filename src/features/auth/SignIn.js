@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { signInWithGoogle, signInForTesting, signOut } from "../../data/session";
+import { signInWithGoogle, signInForTesting, signInMessage, signOut } from "../../data/session";
 import { USE_EMULATORS } from "../../data/firebase";
 
 export default function SignIn({ session }) {
@@ -7,7 +7,7 @@ export default function SignIn({ session }) {
   const [err, setErr] = useState(session.error || "");
   const run = fn => async () => {
     setBusy(true); setErr("");
-    try { await fn(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    try { await fn(); } catch (e) { setErr(signInMessage(e)); } finally { setBusy(false); }
   };
 
   if (session.state === "noAccess") {

@@ -13,6 +13,13 @@ const standalone = () => window.matchMedia?.("(display-mode: standalone)").match
 // Browsers built into other apps may not have popups at all.
 const noPopups = () => typeof window.open !== "function";
 
+// Browsers inside other apps often block what Google sign-in needs, and Firebase
+// only reports that as "internal-error". Say what to do instead.
+const BLOCKED = ["auth/internal-error", "auth/web-storage-unsupported", "auth/operation-not-supported-in-this-environment"];
+export const signInMessage = e => (BLOCKED.includes(e.code)
+  ? "Sign-in couldn't finish in this browser. Open this page in Safari or Chrome and try again."
+  : e.message);
+
 export async function signInWithGoogle() {
   if (standalone() || noPopups()) return signInWithRedirect(auth, provider);
   try {
@@ -37,7 +44,7 @@ export const signOut = () => fbSignOut(auth);
 export function useSession() {
   const [s, setS] = useState({ state: "loading" });
   useEffect(() => {
-    getRedirectResult(auth).catch(e => setS({ state: "signedOut", error: e.message }));
+    getRedirectResult(auth).catch(e => setS({ state: "signedOut", error: signInMessage(e) }));
     return onAuthStateChanged(auth, async user => {
       if (!user) return setS(prev => ({ state: "signedOut", error: prev.error }));
       if (!user.emailVerified) return setS({ state: "noAccess", user, reason: "unverified" });

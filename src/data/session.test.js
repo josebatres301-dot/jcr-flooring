@@ -1,5 +1,5 @@
 import { signInWithPopup, signInWithRedirect } from "firebase/auth";
-import { signInWithGoogle } from "./session";
+import { signInMessage, signInWithGoogle } from "./session";
 
 jest.mock("./firebase", () => ({ auth: {}, db: {}, USE_EMULATORS: false }));
 jest.mock("firebase/firestore", () => ({ doc: jest.fn(), getDoc: jest.fn() }));
@@ -39,4 +39,9 @@ test("other errors are still shown", async () => {
   signInWithPopup.mockRejectedValue(Object.assign(new Error("nope"), { code: "auth/unauthorized-domain" }));
   await expect(signInWithGoogle()).rejects.toThrow("nope");
   expect(signInWithRedirect).not.toHaveBeenCalled();
+});
+
+test("a browser that blocks sign-in gets a clear next step; other errors keep their own words", () => {
+  expect(signInMessage({ code: "auth/internal-error", message: "Firebase: Error (auth/internal-error)." })).toMatch(/Safari or Chrome/);
+  expect(signInMessage({ code: "auth/network-request-failed", message: "No network" })).toBe("No network");
 });
