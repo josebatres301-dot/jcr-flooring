@@ -10,8 +10,11 @@ provider.setCustomParameters({ prompt: "select_account" });
 // Home-screen apps on iPhone can't open popups; they use a full-page redirect.
 const standalone = () => window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
 
+// Browsers built into other apps may not have popups at all.
+const noPopups = () => typeof window.open !== "function";
+
 export async function signInWithGoogle() {
-  if (standalone()) return signInWithRedirect(auth, provider);
+  if (standalone() || noPopups()) return signInWithRedirect(auth, provider);
   try {
     await signInWithPopup(auth, provider);
   } catch (e) {
